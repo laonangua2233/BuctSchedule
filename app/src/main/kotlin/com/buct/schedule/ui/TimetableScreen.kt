@@ -475,7 +475,7 @@ private fun CourseGridBlock(
     modifier: Modifier = Modifier,
 ) {
     val background = if (isPlaceholder) {
-        Color.Black
+        MaterialTheme.colorScheme.background
     } else {
         runCatching {
             Color(android.graphics.Color.parseColor(occurrence.course.color))
