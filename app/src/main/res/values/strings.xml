@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">北化课表</string>
+    <string name="widget_today_desc">显示当前或下一节课程</string>
+    <string name="widget_week_desc">显示近三天的课程安排</string>
+</resources>
