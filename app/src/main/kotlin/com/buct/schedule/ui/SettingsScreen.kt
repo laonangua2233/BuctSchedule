@@ -212,7 +212,7 @@ fun SettingsScreen(
             }
             SettingHint("网页导入时会自动抓取教务页面上的节次时间；也可在这里手动修改并保存，重复导入不会覆盖你的修改。")
 
-            SectionTitle("卡片外观")
+            SectionTitle("桌面卡片外观")
 
             Row(
                 modifier = Modifier
@@ -272,7 +272,7 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
-            SettingHint("透明背景下，「自动」文字颜色会切换为深色以保证可读性；设置同时作用于课表色块与桌面小组件。")
+            SettingHint("透明背景下，「自动」文字颜色会切换为深色以保证可读性；此设置只作用于桌面小组件，应用内课表保持每门课自动配色。")
 
             SectionTitle("其他")
             SettingHint("桌面小组件：长按桌面添加「北化课表」今日/近三日卡片")

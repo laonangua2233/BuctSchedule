@@ -78,8 +78,6 @@ fun TimetableScreen(
     val activeTermId by vm.activeTermId.collectAsStateWithLifecycle()
     val weekSchedule by vm.weekSchedule.collectAsStateWithLifecycle()
     val weekOffset by vm.weekOffset.collectAsStateWithLifecycle()
-    val cardBgMode by vm.cardBgMode.collectAsStateWithLifecycle()
-    val cardTextMode by vm.cardTextMode.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(Unit) {
@@ -164,8 +162,6 @@ fun TimetableScreen(
                     item(key = "grid") {
                         WeekGrid(
                             schedule = grid,
-                            bgMode = cardBgMode,
-                            textMode = cardTextMode,
                             onCourseClick = { selectedOccurrence = it },
                         )
                     }
@@ -332,8 +328,6 @@ private fun WeekHeaderRow(schedule: WeekSchedule) {
 @Composable
 private fun WeekGrid(
     schedule: WeekSchedule,
-    bgMode: String,
-    textMode: String,
     onCourseClick: (SessionOccurrence) -> Unit,
 ) {
     val maxSection = (schedule.term.timeTable.sections.maxOfOrNull { it.section } ?: 0)
@@ -350,8 +344,6 @@ private fun WeekGrid(
             DayGridColumn(
                 day = day,
                 maxSection = maxSection,
-                bgMode = bgMode,
-                textMode = textMode,
                 onCourseClick = onCourseClick,
                 modifier = Modifier.weight(1f),
             )
@@ -398,8 +390,6 @@ private fun TimeColumn(term: Term, maxSection: Int) {
 private fun DayGridColumn(
     day: DaySchedule,
     maxSection: Int,
-    bgMode: String,
-    textMode: String,
     onCourseClick: (SessionOccurrence) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -425,8 +415,6 @@ private fun DayGridColumn(
             CourseGridBlock(
                 occurrence = occurrence,
                 spanSections = span,
-                bgHex = CardStyle.resolveBackground(bgMode, occurrence.course.color),
-                textHex = CardStyle.resolveTextHex(textMode, bgMode),
                 onClick = { onCourseClick(occurrence) },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -441,25 +429,18 @@ private fun DayGridColumn(
 private fun CourseGridBlock(
     occurrence: SessionOccurrence,
     spanSections: Int,
-    bgHex: String,
-    textHex: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val background = if (bgHex == CardStyle.MODE_TRANSPARENT) {
-        Color.Transparent
-    } else {
-        runCatching { Color(android.graphics.Color.parseColor(bgHex)) }
-            .getOrDefault(MaterialTheme.colorScheme.primary)
-    }
-    val textColor = runCatching { Color(android.graphics.Color.parseColor(textHex)) }
-        .getOrDefault(Color.White)
+    val background = runCatching {
+        Color(android.graphics.Color.parseColor(occurrence.course.color))
+    }.getOrDefault(MaterialTheme.colorScheme.primary)
 
     Box(
         modifier = modifier
             .padding(1.dp)
             .clip(RoundedCornerShape(5.dp))
-            .background(background.copy(alpha = if (bgHex == CardStyle.MODE_TRANSPARENT) 0f else 0.92f))
+            .background(background.copy(alpha = 0.92f))
             .clickable(onClick = onClick)
             .padding(horizontal = 3.dp, vertical = 2.dp),
     ) {
@@ -469,7 +450,7 @@ private fun CourseGridBlock(
                 style = MaterialTheme.typography.labelSmall,
                 fontSize = 9.sp,
                 fontWeight = FontWeight.Bold,
-                color = textColor,
+                color = Color.White,
                 maxLines = when {
                     spanSections >= 3 -> 3
                     spanSections == 2 -> 2
@@ -481,7 +462,7 @@ private fun CourseGridBlock(
                 text = occurrence.course.place.ifBlank { "教室未排" },
                 style = MaterialTheme.typography.labelSmall,
                 fontSize = 8.sp,
-                color = textColor.copy(alpha = 0.92f),
+                color = Color.White.copy(alpha = 0.92f),
                 maxLines = if (spanSections >= 3) 2 else 1,
                 overflow = TextOverflow.Ellipsis,
             )
