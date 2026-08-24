@@ -158,12 +158,19 @@ fun TimetableScreen(
             ) {
                 val grid = schedule
                 if (grid != null) {
-                    item(key = "header") { WeekHeaderRow(grid) }
-                    item(key = "grid") {
-                        WeekGrid(
-                            schedule = grid,
-                            onCourseClick = { selectedOccurrence = it },
-                        )
+                    item(key = "table") {
+                        val tableScroll = rememberScrollState()
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(tableScroll),
+                        ) {
+                            WeekHeaderRow(grid)
+                            WeekGrid(
+                                schedule = grid,
+                                onCourseClick = { selectedOccurrence = it },
+                            )
+                        }
                     }
                 }
             }
@@ -299,14 +306,14 @@ private fun TodayCard(info: CurrentClassInfo?) {
 private fun WeekHeaderRow(schedule: WeekSchedule) {
     Row(
         modifier = Modifier
-            .fillMaxWidth()
+            .width(TABLE_WIDTH)
             .padding(horizontal = 8.dp, vertical = 2.dp),
     ) {
         Spacer(modifier = Modifier.width(TIME_COL_WIDTH))
         schedule.days.forEach { day ->
             val isToday = day.date == LocalDate.now()
             Column(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.width(DAY_COL_WIDTH),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
@@ -336,7 +343,7 @@ private fun WeekGrid(
 
     Row(
         modifier = Modifier
-            .fillMaxWidth()
+            .width(TABLE_WIDTH)
             .padding(horizontal = 8.dp),
     ) {
         TimeColumn(term = schedule.term, maxSection = maxSection)
@@ -345,7 +352,7 @@ private fun WeekGrid(
                 day = day,
                 maxSection = maxSection,
                 onCourseClick = onCourseClick,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.width(DAY_COL_WIDTH),
             )
         }
     }
@@ -369,17 +376,17 @@ private fun TimeColumn(term: Term, maxSection: Int) {
                         text = section.toString(),
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                     )
                     Text(
                         text = sectionTime?.start?.format(TIME_FMT) ?: "",
                         style = MaterialTheme.typography.labelSmall,
-                        fontSize = 9.sp,
+                        fontSize = 8.sp,
                     )
                     Text(
                         text = sectionTime?.end?.format(TIME_FMT) ?: "",
                         style = MaterialTheme.typography.labelSmall,
-                        fontSize = 9.sp,
+                        fontSize = 8.sp,
                     )
                 }
             }
@@ -449,7 +456,7 @@ private fun CourseGridBlock(
             Text(
                 text = occurrence.course.name,
                 style = MaterialTheme.typography.labelSmall,
-                fontSize = 10.sp,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 color = Color.White,
                 maxLines = when {
@@ -630,5 +637,7 @@ private val TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 private val DATE_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("M月d日")
 private val DATE_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("M月d日 HH:mm")
 private val MONTH_DAY_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MM/dd")
-private val SLOT_HEIGHT = 40.dp
-private val TIME_COL_WIDTH = 46.dp
+private val SLOT_HEIGHT = 52.dp
+private val TIME_COL_WIDTH = 38.dp
+private val DAY_COL_WIDTH = 64.dp
+private val TABLE_WIDTH = TIME_COL_WIDTH + DAY_COL_WIDTH * 7
