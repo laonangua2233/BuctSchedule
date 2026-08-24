@@ -475,12 +475,13 @@ private fun CourseGridBlock(
     modifier: Modifier = Modifier,
 ) {
     val background = if (isPlaceholder) {
-        Color(0xFF8A8F98)
+        Color.Black
     } else {
         runCatching {
             Color(android.graphics.Color.parseColor(occurrence.course.color))
         }.getOrDefault(MaterialTheme.colorScheme.primary)
     }
+    val contentColor = if (isPlaceholder) Color(0xFF9E9E9E) else Color.White
     val teacherText = occurrence.course.teacher.ifBlank { "教师未排" }
     val weeksText = WeekExpressionParser.format(occurrence.session.weeks)
 
@@ -498,7 +499,7 @@ private fun CourseGridBlock(
                 style = MaterialTheme.typography.labelSmall,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
-                color = Color.White,
+                color = contentColor,
                 maxLines = when {
                     spanSections >= 3 -> 2
                     spanSections == 2 -> 1
@@ -510,7 +511,7 @@ private fun CourseGridBlock(
                 text = "$teacherText · $weeksText",
                 style = MaterialTheme.typography.labelSmall,
                 fontSize = 8.sp,
-                color = Color.White.copy(alpha = 0.95f),
+                color = contentColor.copy(alpha = 0.95f),
                 maxLines = if (spanSections >= 2) 2 else 1,
                 overflow = TextOverflow.Ellipsis,
             )
