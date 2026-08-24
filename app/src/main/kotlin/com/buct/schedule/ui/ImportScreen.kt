@@ -125,7 +125,7 @@ fun ImportScreen(
 
 // ---------------- 网页授权导入 ----------------
 
-private const val COURSE_PAGE_URL = ZfApiClient.DEFAULT_BASE_URL + ZfApiClient.KBCX_INDEX_PATH
+private const val COURSE_PAGE_URL = ZfApiClient.DEFAULT_BASE_URL + "/"
 
 private val CAPTURE_JS = """
 (function(){
