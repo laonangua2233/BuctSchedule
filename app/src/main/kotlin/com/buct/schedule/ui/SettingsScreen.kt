@@ -4,15 +4,19 @@ import android.app.DatePickerDialog
 import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -23,6 +27,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -41,6 +46,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.buct.schedule.BuildConfig
 import com.buct.schedule.MainViewModel
@@ -340,75 +346,98 @@ private fun TimetableEditorDialog(
         SectionTime(row.section, LocalTime.parse(row.start.trim()), LocalTime.parse(row.end.trim()))
     }.getOrNull()
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("作息时间表（${term.termName}）") },
-        text = {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 4.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
             Column(
                 modifier = Modifier
-                    .verticalScroll(rememberScrollState())
-                    .heightIn(max = 420.dp),
+                    .padding(16.dp)
+                    .height(480.dp),
             ) {
-                rows.forEachIndexed { index, row ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+                Text(
+                    text = "作息时间表（${term.termName}）",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+
+                LazyColumn(modifier = Modifier.weight(1f)) {
+                    items(rows.size, key = { rows[it].section }) { index ->
+                        val row = rows[index]
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "第 ${row.section} 节",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.width(44.dp),
+                            )
+                            OutlinedTextField(
+                                value = row.start,
+                                onValueChange = { row.start = it },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 4.dp),
+                            )
+                            Text("—")
+                            OutlinedTextField(
+                                value = row.end,
+                                onValueChange = { row.end = it },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(start = 4.dp),
+                            )
+                            TextButton(onClick = { rows.removeAt(index) }) { Text("删") }
+                        }
+                    }
+                    item(key = "add") {
+                        TextButton(
+                            onClick = {
+                                rows.add(
+                                    EditableSection(
+                                        SectionTime(
+                                            (rows.maxOfOrNull { it.section } ?: 0) + 1,
+                                            LocalTime.of(8, 0),
+                                            LocalTime.of(8, 45),
+                                        ),
+                                    ),
+                                )
+                            },
+                        ) { Text("+ 添加一节") }
+                    }
+                    item(key = "hint") {
                         Text(
-                            text = "第 ${row.section} 节",
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.width(44.dp),
+                            text = "格式：HH:mm，例如 08:00。列表可上下滑动。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        OutlinedTextField(
-                            value = row.start,
-                            onValueChange = { row.start = it },
-                            singleLine = true,
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(end = 4.dp),
-                        )
-                        Text("—")
-                        OutlinedTextField(
-                            value = row.end,
-                            onValueChange = { row.end = it },
-                            singleLine = true,
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(start = 4.dp),
-                        )
-                        TextButton(onClick = { rows.removeAt(index) }) { Text("删") }
                     }
                 }
-                TextButton(
-                    onClick = {
-                        rows.add(
-                            EditableSection(
-                                SectionTime((rows.maxOfOrNull { it.section } ?: 0) + 1, LocalTime.of(8, 0), LocalTime.of(8, 45)),
-                            ),
-                        )
-                    },
-                ) { Text("+ 添加一节") }
-                Text(
-                    text = "格式：HH:mm，例如 08:00",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+
+                val parsed = rows.mapNotNull(::parseRow)
+                val valid = parsed.size == rows.size && rows.isNotEmpty()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(onClick = onDismiss) { Text("取消") }
+                    TextButton(
+                        enabled = valid,
+                        onClick = { onSave(parsed) },
+                    ) { Text("保存") }
+                }
             }
-        },
-        confirmButton = {
-            val parsed = rows.mapNotNull(::parseRow)
-            val valid = parsed.size == rows.size && rows.isNotEmpty()
-            TextButton(
-                enabled = valid,
-                onClick = { onSave(parsed) },
-            ) { Text("保存") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
-        },
-    )
+        }
+    }
 }
 
 @Composable

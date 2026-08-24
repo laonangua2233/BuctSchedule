@@ -369,16 +369,17 @@ private fun TimeColumn(term: Term, maxSection: Int) {
                         text = section.toString(),
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
                     )
                     Text(
                         text = sectionTime?.start?.format(TIME_FMT) ?: "",
                         style = MaterialTheme.typography.labelSmall,
-                        fontSize = 8.sp,
+                        fontSize = 9.sp,
                     )
                     Text(
                         text = sectionTime?.end?.format(TIME_FMT) ?: "",
                         style = MaterialTheme.typography.labelSmall,
-                        fontSize = 8.sp,
+                        fontSize = 9.sp,
                     )
                 }
             }
@@ -442,13 +443,13 @@ private fun CourseGridBlock(
             .clip(RoundedCornerShape(5.dp))
             .background(background.copy(alpha = 0.92f))
             .clickable(onClick = onClick)
-            .padding(horizontal = 3.dp, vertical = 2.dp),
+            .padding(horizontal = 4.dp, vertical = 3.dp),
     ) {
         Column {
             Text(
                 text = occurrence.course.name,
                 style = MaterialTheme.typography.labelSmall,
-                fontSize = 9.sp,
+                fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
                 color = Color.White,
                 maxLines = when {
@@ -461,7 +462,7 @@ private fun CourseGridBlock(
             Text(
                 text = occurrence.course.place.ifBlank { "教室未排" },
                 style = MaterialTheme.typography.labelSmall,
-                fontSize = 8.sp,
+                fontSize = 9.sp,
                 color = Color.White.copy(alpha = 0.92f),
                 maxLines = if (spanSections >= 3) 2 else 1,
                 overflow = TextOverflow.Ellipsis,
@@ -629,5 +630,5 @@ private val TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 private val DATE_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("M月d日")
 private val DATE_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("M月d日 HH:mm")
 private val MONTH_DAY_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MM/dd")
-private val SLOT_HEIGHT = 30.dp
-private val TIME_COL_WIDTH = 54.dp
+private val SLOT_HEIGHT = 40.dp
+private val TIME_COL_WIDTH = 46.dp
