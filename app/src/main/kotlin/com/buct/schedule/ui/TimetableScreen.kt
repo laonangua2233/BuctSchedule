@@ -53,6 +53,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.buct.schedule.MainViewModel
 import com.buct.schedule.ReminderPreview
+import com.buct.schedule.model.ClassSession
+import com.buct.schedule.model.Course
 import com.buct.schedule.model.CurrentClassInfo
 import com.buct.schedule.model.DaySchedule
 import com.buct.schedule.model.SessionOccurrence
@@ -78,6 +80,7 @@ fun TimetableScreen(
     val activeTermId by vm.activeTermId.collectAsStateWithLifecycle()
     val weekSchedule by vm.weekSchedule.collectAsStateWithLifecycle()
     val weekOffset by vm.weekOffset.collectAsStateWithLifecycle()
+    val bundle by vm.bundle.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(Unit) {
@@ -168,6 +171,8 @@ fun TimetableScreen(
                             WeekHeaderRow(grid)
                             WeekGrid(
                                 schedule = grid,
+                                courses = bundle?.courses ?: emptyMap(),
+                                allSessions = bundle?.sessions.orEmpty(),
                                 onCourseClick = { selectedOccurrence = it },
                             )
                         }
@@ -335,6 +340,8 @@ private fun WeekHeaderRow(schedule: WeekSchedule) {
 @Composable
 private fun WeekGrid(
     schedule: WeekSchedule,
+    courses: Map<Long, Course>,
+    allSessions: List<ClassSession>,
     onCourseClick: (SessionOccurrence) -> Unit,
 ) {
     val maxSection = (schedule.term.timeTable.sections.maxOfOrNull { it.section } ?: 0)
@@ -351,6 +358,9 @@ private fun WeekGrid(
             DayGridColumn(
                 day = day,
                 maxSection = maxSection,
+                weekIndex = schedule.weekIndex,
+                courses = courses,
+                allSessions = allSessions,
                 onCourseClick = onCourseClick,
                 modifier = Modifier.width(DAY_COL_WIDTH),
             )
@@ -398,9 +408,17 @@ private fun TimeColumn(term: Term, maxSection: Int) {
 private fun DayGridColumn(
     day: DaySchedule,
     maxSection: Int,
+    weekIndex: Int,
+    courses: Map<Long, Course>,
+    allSessions: List<ClassSession>,
     onCourseClick: (SessionOccurrence) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // 该星期存在、但本周不上（单双周/未到周次）的课，灰底白字占位。
+    val placeholders = allSessions
+        .filter { it.dayOfWeek == day.dayOfWeek && it.weeks.isNotEmpty() && weekIndex !in it.weeks }
+        .mapNotNull { session -> courses[session.courseId]?.let { session to it } }
+
     Box(
         modifier = modifier
             .height(SLOT_HEIGHT * maxSection)
@@ -417,12 +435,27 @@ private fun DayGridColumn(
                 )
             }
         }
-        // 上层：课程块按节次绝对定位，跨节次合并显示。
+        // 灰底占位：非本周课程，先画在下面。
+        placeholders.forEach { (session, course) ->
+            val span = session.endSection - session.startSection + 1
+            CourseGridBlock(
+                occurrence = SessionOccurrence(session, course),
+                spanSections = span,
+                isPlaceholder = true,
+                onClick = {},
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .offset(y = SLOT_HEIGHT * (session.startSection - 1))
+                    .height(SLOT_HEIGHT * span),
+            )
+        }
+        // 上层：本周课程块，按节次绝对定位，跨节次合并显示。
         day.occurrences.forEach { occurrence ->
             val span = occurrence.session.endSection - occurrence.session.startSection + 1
             CourseGridBlock(
                 occurrence = occurrence,
                 spanSections = span,
+                isPlaceholder = false,
                 onClick = { onCourseClick(occurrence) },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -437,19 +470,26 @@ private fun DayGridColumn(
 private fun CourseGridBlock(
     occurrence: SessionOccurrence,
     spanSections: Int,
+    isPlaceholder: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val background = runCatching {
-        Color(android.graphics.Color.parseColor(occurrence.course.color))
-    }.getOrDefault(MaterialTheme.colorScheme.primary)
+    val background = if (isPlaceholder) {
+        Color(0xFF8A8F98)
+    } else {
+        runCatching {
+            Color(android.graphics.Color.parseColor(occurrence.course.color))
+        }.getOrDefault(MaterialTheme.colorScheme.primary)
+    }
+    val teacherText = occurrence.course.teacher.ifBlank { "教师未排" }
+    val weeksText = WeekExpressionParser.format(occurrence.session.weeks)
 
     Box(
         modifier = modifier
             .padding(1.dp)
             .clip(RoundedCornerShape(5.dp))
             .background(background.copy(alpha = 0.92f))
-            .clickable(onClick = onClick)
+            .then(if (isPlaceholder) Modifier else Modifier.clickable(onClick = onClick))
             .padding(horizontal = 4.dp, vertical = 3.dp),
     ) {
         Column {
@@ -460,18 +500,18 @@ private fun CourseGridBlock(
                 fontWeight = FontWeight.Bold,
                 color = Color.White,
                 maxLines = when {
-                    spanSections >= 3 -> 3
-                    spanSections == 2 -> 2
+                    spanSections >= 3 -> 2
+                    spanSections == 2 -> 1
                     else -> 1
                 },
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = occurrence.course.place.ifBlank { "教室未排" },
+                text = "$teacherText · $weeksText",
                 style = MaterialTheme.typography.labelSmall,
-                fontSize = 9.sp,
-                color = Color.White.copy(alpha = 0.92f),
-                maxLines = if (spanSections >= 3) 2 else 1,
+                fontSize = 8.sp,
+                color = Color.White.copy(alpha = 0.95f),
+                maxLines = if (spanSections >= 2) 2 else 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
