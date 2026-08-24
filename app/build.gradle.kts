@@ -13,8 +13,8 @@ android {
         applicationId = "com.buct.schedule"
         minSdk = 26
         targetSdk = 36
-        versionCode = 10
-        versionName = "1.0.1"
+        versionCode = 22
+        versionName = "1.0.3"
     }
 
     buildTypes {

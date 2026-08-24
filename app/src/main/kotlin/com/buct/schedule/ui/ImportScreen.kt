@@ -3,6 +3,8 @@ package com.buct.schedule.ui
 import android.annotation.SuppressLint
 import android.app.DatePickerDialog
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.webkit.JavascriptInterface
@@ -125,7 +127,73 @@ fun ImportScreen(
 
 // ---------------- 网页授权导入 ----------------
 
-private const val COURSE_PAGE_URL = ZfApiClient.DEFAULT_BASE_URL + "/"
+private const val CAS_BASE_URL = "https://experimental-auth-endpoint.buct.edu.cn/"
+private const val CAS_SERVICE = "https%3A%2F%2Fjwglxt.buct.edu.cn%2Fsso%2Fjziotlogin"
+private const val COURSE_PAGE_URL = ZfApiClient.DEFAULT_BASE_URL + ZfApiClient.KBCX_INDEX_PATH
+
+/** WakeUp 同款统一身份认证链接；timestamp 每次动态生成，避免过期。 */
+private fun casLoginUrl(): String =
+    "$CAS_BASE_URL?timestamp=${System.currentTimeMillis()}&service=$CAS_SERVICE"
+
+/** CAS 页面兜底：强制显示 iframe；若 iframe 已渲染但不显示，把登录表单搬到主页面。 */
+private val FORCE_FRAME_JS = """
+(function(){
+  var hoisted = false;
+  function fix(){
+    try {
+      var f = document.getElementById('iframeObj');
+      if (!f) return;
+      var src = f.getAttribute('src') || '';
+      if (src.indexOf('login') === -1 && /Android|webOS|iPhone|iPad|Mobile/i.test(navigator.userAgent)) {
+        f.setAttribute('src', 'normal/login-mobile.html?v=20250229');
+        src = f.getAttribute('src') || '';
+      }
+      if (src.indexOf('login') > -1) {
+        f.style.height = (window.innerHeight || 600) + 'px';
+        f.style.width = '100%';
+      }
+      f.style.display = 'block';
+
+      if (!hoisted) {
+        try {
+          var d = f.contentDocument;
+          var app = d ? d.getElementById('app') : null;
+          if (app && app.style.display !== 'none' && d.body.childNodes.length > 0) {
+            var heads = d.querySelectorAll('link[rel="stylesheet"], style');
+            for (var i = 0; i < heads.length; i++) {
+              document.head.appendChild(heads[i].cloneNode(true));
+            }
+            while (d.body.firstChild) {
+              document.body.appendChild(d.body.firstChild);
+            }
+            if (f.parentNode) { f.parentNode.removeChild(f); }
+            hoisted = true;
+            console.log('BUCT_HOIST_DONE');
+          }
+        } catch (e) { console.log('BUCT_HOIST_ERR:' + e.message); }
+      }
+      ensureVisible();
+    } catch (e) {}
+  }
+  function ensureVisible(){
+    try {
+      var app = document.getElementById('app');
+      if (app) {
+        app.style.display = 'block';
+        app.style.height = (window.innerHeight || 600) + 'px';
+        app.style.minHeight = '100vh';
+        app.style.overflow = 'auto';
+      }
+      document.documentElement.style.height = '100%';
+      document.body.style.height = '100%';
+      document.body.style.background = '#ffffff';
+      document.body.style.color = '#000000';
+    } catch (e) {}
+  }
+  fix();
+  setInterval(fix, 2000);
+})();
+""".trimIndent()
 
 private val CAPTURE_JS = """
 (function(){
@@ -175,33 +243,188 @@ private val CAPTURE_JS = """
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun WebViewImportPane(vm: MainViewModel) {
+    val context = LocalContext.current
+    var loadError by remember { mutableStateOf<String?>(null) }
+    var currentUrl by remember { mutableStateOf(COURSE_PAGE_URL) }
+    var casUsername by remember { mutableStateOf("") }
+    var casPassword by remember { mutableStateOf("") }
+    var casStatus by remember { mutableStateOf("") }
+    val webViewHolder = remember { arrayOfNulls<WebView>(1) }
+
+    fun load(url: String) {
+        currentUrl = url
+        loadError = null
+        casStatus = ""
+        webViewHolder[0]?.loadUrl(url)
+    }
+
+    fun handleCasResponse(json: String) {
+        val obj = runCatching { org.json.JSONObject(json) }.getOrNull()
+        val error = obj?.optString("error").orEmpty()
+        val code = obj?.optInt("code", -1) ?: -1
+        val msg = obj?.optString("msg").orEmpty()
+        casStatus = when {
+            error.isNotBlank() -> "CAS 登录失败：$error"
+            msg.isNotBlank() -> "CAS 返回：$msg（code=$code）"
+            else -> "CAS 返回：$json".take(160)
+        }
+    }
+
+    fun submitCasLogin() {
+        val web = webViewHolder[0]
+        if (web == null || casUsername.isBlank() || casPassword.isBlank()) {
+            casStatus = "请输入学号和密码"
+            return
+        }
+        val user = casUsername.trim().replace("\\", "\\\\").replace("'", "\\'")
+        val pass = casPassword.replace("\\", "\\\\").replace("'", "\\'")
+        casStatus = "正在提交登录…"
+        web.evaluateJavascript(
+            "(function(){" +
+                "var u='" + user + "';var p='" + pass + "';" +
+                "if(typeof sm2==='undefined'||typeof publicKey==='undefined'||!publicKey||!window.flowKey){" +
+                "window.BuctImportBridge.onCasResponse(JSON.stringify({error:'CAS 页面脚本还没就绪，请等 2 秒后重试'}));return;}" +
+                "try{var cipher=sm2.encrypt(p,publicKey);" +
+                "fetch('/cas/username-password/login',{method:'POST',credentials:'include'," +
+                "headers:{'Content-Type':'application/json'}," +
+                "body:JSON.stringify({flowKey:window.flowKey,username:u,password:cipher})" +
+                "}).then(function(r){return r.text();}).then(function(t){" +
+                "try{var j=JSON.parse(t);" +
+                "if(j.code===666666&&j.data&&j.data.service){window.location.href=j.data.service;}" +
+                "else{window.BuctImportBridge.onCasResponse(t);}" +
+                "}catch(e){window.BuctImportBridge.onCasResponse(t);}" +
+                "}).catch(function(e){window.BuctImportBridge.onCasResponse(JSON.stringify({error:'NET:'+e.message}));});" +
+                "}catch(e){window.BuctImportBridge.onCasResponse(JSON.stringify({error:'ERR:'+e.message}));}" +
+                "})()",
+            null,
+        )
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         Text(
-            text = "在下方网页中登录教务系统并打开「学期理论课表」页面，应用会每 2 秒自动尝试抓取一次课表。" +
-                "若登录页跳转到统一身份认证/需要验证码，也可正常完成。密码仅用于本次登录，不会保存。",
+            text = "默认打开课表页直链；如需统一身份认证登录，点「统一身份认证」。已允许网页明文跳转，" +
+                "登录后打开「学期理论课表」页面，应用每 2 秒自动抓取一次课表。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
         )
+        Row(modifier = Modifier.padding(horizontal = 8.dp)) {
+            OutlinedButton(onClick = { load(COURSE_PAGE_URL) }) { Text("课表页直链") }
+            OutlinedButton(onClick = { load(casLoginUrl()) }) { Text("统一身份认证") }
+            TextButton(onClick = { webViewHolder[0]?.reload() }) { Text("刷新") }
+            TextButton(
+                onClick = {
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(currentUrl)))
+                    }
+                },
+            ) { Text("浏览器打开") }
+        }
+        loadError?.let { error ->
+            Text(
+                text = error,
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+        }
+        if (currentUrl.startsWith(CAS_BASE_URL)) {
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                Text(
+                    text = "CAS 快速登录（App 输入框，不依赖网页显示）",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                )
+                OutlinedTextField(
+                    value = casUsername,
+                    onValueChange = { casUsername = it },
+                    label = { Text("学号") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                )
+                OutlinedTextField(
+                    value = casPassword,
+                    onValueChange = { casPassword = it },
+                    label = { Text("统一身份认证密码") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                )
+                Button(
+                    onClick = { submitCasLogin() },
+                    enabled = casUsername.isNotBlank() && casPassword.isNotBlank(),
+                    modifier = Modifier.padding(top = 6.dp),
+                ) { Text("登录并进入教务") }
+                if (casStatus.isNotBlank()) {
+                    Text(
+                        text = casStatus,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (casStatus.startsWith("CAS 登录失败") || casStatus.startsWith("CAS 返回")) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+            }
+        }
         AndroidView(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
             factory = { context ->
                 WebView(context).apply {
+                    setBackgroundColor(android.graphics.Color.WHITE)
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
                     settings.userAgentString?.let { ua ->
                         settings.userAgentString = ua.replace("; wv", "").replace("Version/4.0", "")
                     }
-                    addJavascriptInterface(ImportJsBridge(vm::onWebJson), "BuctImportBridge")
+                    addJavascriptInterface(
+                        ImportJsBridge(
+                            onJson = vm::onWebJson,
+                            onCasResponse = { response -> handleCasResponse(response) },
+                        ),
+                        "BuctImportBridge",
+                    )
                     webViewClient = object : WebViewClient() {
                         override fun onPageFinished(view: WebView?, url: String?) {
                             super.onPageFinished(view, url)
+                            loadError = null
+                            view?.evaluateJavascript(FORCE_FRAME_JS, null)
                             view?.evaluateJavascript(CAPTURE_JS, null)
                         }
+
+                        override fun onReceivedError(
+                            view: WebView?,
+                            request: android.webkit.WebResourceRequest?,
+                            error: android.webkit.WebResourceError?,
+                        ) {
+                            super.onReceivedError(view, request, error)
+                            if (request?.isForMainFrame == true && error != null) {
+                                loadError = "网页加载失败：${error.description}（错误码 ${error.errorCode}）"
+                            }
+                        }
+
+                        override fun onReceivedHttpError(
+                            view: WebView?,
+                            request: android.webkit.WebResourceRequest?,
+                            errorResponse: android.webkit.WebResourceResponse?,
+                        ) {
+                            super.onReceivedHttpError(view, request, errorResponse)
+                            if (request?.isForMainFrame == true && errorResponse != null) {
+                                loadError = "网页返回 HTTP ${errorResponse.statusCode} ${errorResponse.reasonPhrase}"
+                            }
+                        }
                     }
-                    loadUrl(COURSE_PAGE_URL)
+                    webViewHolder[0] = this
+                    loadUrl(currentUrl)
                 }
             },
             update = {},
@@ -209,10 +432,18 @@ private fun WebViewImportPane(vm: MainViewModel) {
     }
 }
 
-private class ImportJsBridge(private val onJson: (String) -> Unit) {
+private class ImportJsBridge(
+    private val onJson: (String) -> Unit,
+    private val onCasResponse: (String) -> Unit,
+) {
     @JavascriptInterface
     fun onResult(json: String) {
         Handler(Looper.getMainLooper()).post { onJson(json) }
+    }
+
+    @JavascriptInterface
+    fun onCasResponse(json: String) {
+        Handler(Looper.getMainLooper()).post { onCasResponse(json) }
     }
 }
 
