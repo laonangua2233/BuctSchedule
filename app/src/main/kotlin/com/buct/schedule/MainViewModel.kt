@@ -143,8 +143,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }.onSuccess {
                 _importDraft.value = ImportDraft(it, "账号直连导入")
             }.onFailure {
-                _message.value = "导入失败：${it.message ?: "未知错误"}" +
-                    "（若学校入口使用统一身份认证/验证码，请改用网页授权导入）"
+                _message.value = "导入失败：${it.message ?: "未知错误"}"
             }
             _importBusy.value = false
         }

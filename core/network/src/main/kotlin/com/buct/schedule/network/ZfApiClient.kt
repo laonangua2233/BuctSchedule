@@ -13,13 +13,8 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.math.BigInteger
-import java.security.KeyFactory
-import java.security.spec.RSAPublicKeySpec
-import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
-import javax.crypto.Cipher
 
 class ZfAuthException(message: String) : Exception(message)
 
@@ -35,19 +30,20 @@ data class ZfTermOptions(
 private data class HttpResponse(val finalUrl: String, val body: String)
 
 /**
- * 新版正方教务系统客户端（北京化工大学入口，已按真实登录页校准）。
+ * 正方教务系统客户端 + 北京化工大学新版统一身份认证（sidportal.buct.edu.cn）登录。
  *
- * 登录链路与浏览器完全一致：
- *  1. GET  /jwglxt/xtgl/login_slogin.html        取 csrftoken 与全部隐藏字段
- *  2. GET  /jwglxt/xtgl/login_getPublicKey.html  取 RSA 公钥（页面 JS 用 b64tohex + jsbn，
- *     本实现用等价的 PKCS#1 v1.5 加密）
- *  3. POST /jwglxt/xtgl/login_slogin.html?time=…  提交“页面全部隐藏字段 + yhm + mm”
- *  4. 从响应正文中提取教务系统的**真实错误提示**（如“用户名或密码不正确”“验证码”）
- *  5. 直接 POST /jwglxt/kbcx/xskbcx_cxXsKb.html 拉课表 JSON——
- *     只有能取到 kbList 才算登录成功，不再靠 HTML 特征猜测。
+ * 新版统一身份认证是 Angular 单页应用，登录链路与页面实际提交一致：
+ *  1. GET  https://sidportal.buct.edu.cn/login?service=…/sso/jziotlogin
+ *     从登录页取 execution（#login-page-flowkey）与本次 AES 密钥（#login-croypto），
+ *     同时拿到 SESSION Cookie；
+ *  2. 用该 AES-128 密钥以 AES/ECB/PKCS7 加密密码与 captcha_payload（"{}"）；
+ *  3. POST /login 提交 type=UsernamePassword、_eventId=submit、execution、
+ *     username、password（密文）、croypto、captcha_payload（密文）；
+ *  4. 302 → https://jwglxt.buct.edu.cn/sso/jziotlogin?ticket=… → 教务系统首页，
+ *     各域 Cookie 由 CookieJar 自动携带；
+ *  5. 再访问正方教务课表接口，只有解析出 kbList 才算导入成功。
  *
- * 若入口前置了统一身份认证(CAS)或出现验证码，直连会失败并给出明确提示，
- * 此时应引导用户走 WebView 授权导入（网页导入走的是学校自己的 JS，天然兼容）。
+ * 若账号开启图形验证码、短信或二次验证，直连会失败并提示改用 WebView 网页授权导入。
  */
 class ZfApiClient(
     private val baseUrl: String = DEFAULT_BASE_URL,
@@ -56,40 +52,59 @@ class ZfApiClient(
     private val http = client
 
     suspend fun login(username: String, password: String) = withContext(Dispatchers.IO) {
-        val loginHtml = get(LOGIN_PATH)
-        val csrf = ZfHtmlParser.extractCsrfToken(loginHtml)
-            ?: throw ZfAuthException("无法从登录页提取 csrftoken，入口可能已升级，请改用「网页授权导入」")
+        val loginHtml = getUrl(SID_LOGIN_URL)
+        val flowKey = SidHtmlParser.extractFlowKey(loginHtml)
+            ?: throw ZfAuthException("无法从统一身份认证页提取登录参数（execution），入口可能已更新，请改用「网页授权导入」")
+        val cryptoKey = SidHtmlParser.extractCryptoKey(loginHtml)
+            ?: throw ZfAuthException("无法从统一身份认证页提取加密参数（croypto），请改用「网页授权导入」")
+        val encryptedPassword = SidCrypto.aesEncrypt(password, cryptoKey)
+            ?: throw ZfAuthException("统一身份认证密码加密失败，请改用「网页授权导入」")
+        val captchaPayload = SidCrypto.aesEncrypt("{}", cryptoKey)
+            ?: throw ZfAuthException("统一身份认证参数加密失败，请改用「网页授权导入」")
 
-        val keyJson = get("$LOGIN_KEY_PATH?time=${System.currentTimeMillis()}")
-        val key = ZfHtmlParser.extractPublicKey(keyJson)
-            ?: throw ZfAuthException("无法获取 RSA 公钥，请改用「网页授权导入」")
-
-        val encrypted = RsaUtil.encrypt(password, key.first, key.second)
-            ?: throw ZfAuthException("密码加密失败")
-
-        // 复刻浏览器表单提交：登录页所有隐藏字段 + yhm + mm。
+        // 与新版登录页 #normalLoginForm 实际提交的字段保持一致（页面 JS 在 submit 前追加
+        // croypto / password / captcha_payload 三个隐藏字段）。
         val form = FormBody.Builder()
-        ZfHtmlParser.extractHiddenFields(loginHtml).forEach { (name, value) ->
-            if (name.isNotBlank()) form.add(name, value)
-        }
-        form.add("yhm", username)
-        form.add("mm", encrypted)
+            .add("type", "UsernamePassword")
+            .add("_eventId", "submit")
+            .add("geolocation", "")
+            .add("execution", flowKey)
+            .add("captcha_code", "")
+            .add("username", username)
+            .add("password", encryptedPassword)
+            .add("croypto", cryptoKey)
+            .add("captcha_payload", captchaPayload)
+            .build()
 
-        val response = postFull("$LOGIN_PATH?time=${System.currentTimeMillis()}", form.build())
+        // 登录失败时服务端返回 401 + 带错误提示的登录页；成功时 302 回教务系统，OkHttp 自动跟随。
+        val response = postForm("$SID_BASE_URL$SID_LOGIN_POST_PATH", form, SID_LOGIN_URL)
+        val finalUrl = response.finalUrl.toHttpUrlOrNull()
+        val finalHost = finalUrl?.host.orEmpty()
+        val finalPath = finalUrl?.encodedPath.orEmpty()
 
-        val host = runCatching { response.finalUrl.toHttpUrlOrNull()?.host }.getOrNull()
-        if (host != null && host != baseHost) {
-            throw ZfAuthException("登录被跳转到统一身份认证($host)，请改用「网页授权导入」")
-        }
-
-        val serverMessage = ZfHtmlParser.extractLoginError(response.body)
-        if (serverMessage != null) {
-            val hint = if (serverMessage.contains("验证码") || serverMessage.contains("次数") || serverMessage.contains("锁定")) {
-                "，这种情况请改用「网页授权导入」完成登录"
-            } else {
-                "（如确认密码无误，请改用「网页授权导入」试试）"
+        if (finalHost.endsWith(SID_HOST_SUFFIX) && finalPath == "/login") {
+            if (SidHtmlParser.requiresCaptcha(response.body)) {
+                throw ZfAuthException("统一身份认证需要图形验证码，请改用「网页授权导入」完成登录")
             }
-            throw ZfAuthException("教务系统返回：$serverMessage$hint")
+            val serverMessage = SidHtmlParser.extractLoginError(response.body)
+            if (serverMessage != null) {
+                val hint = if (serverMessage.contains("锁定") || serverMessage.contains("次数")) {
+                    "，请稍后再试或改用「网页授权导入」"
+                } else {
+                    "（如确认密码无误，请改用「网页授权导入」试试）"
+                }
+                throw ZfAuthException("统一身份认证返回：$serverMessage$hint")
+            }
+            throw ZfAuthException("统一身份认证登录未完成，账号可能需要短信或二次验证，请改用「网页授权导入」")
+        }
+        if (finalHost.endsWith(SID_HOST_SUFFIX)) {
+            throw ZfAuthException("统一身份认证还需要额外验证（如短信/二次验证），请改用「网页授权导入」")
+        }
+        if (finalHost.endsWith(ZF_HOST_SUFFIX) && finalPath.contains("/jwglxt/xtgl/login_slogin.html")) {
+            throw ZfAuthException("统一身份认证已通过，但教务系统未接受登录，请重试或改用「网页授权导入」")
+        }
+        if (finalHost.isBlank()) {
+            throw ZfAuthException("统一身份认证登录未返回有效响应，请改用「网页授权导入」")
         }
         Unit
     }
@@ -154,43 +169,54 @@ class ZfApiClient(
         }
     }
 
-    private suspend fun get(path: String): String = withContext(Dispatchers.IO) {
+    private suspend fun get(path: String): String = getUrl(baseUrl + path)
+
+    private suspend fun getUrl(url: String): String = withContext(Dispatchers.IO) {
         http.newCall(
-            Request.Builder().url(baseUrl + path).header("User-Agent", USER_AGENT).get().build(),
+            Request.Builder()
+                .url(url)
+                .header("User-Agent", USER_AGENT)
+                .header("Accept", ACCEPT)
+                .header("Accept-Language", "zh-CN,zh;q=0.9")
+                .get()
+                .build(),
         ).execute().use { it.body?.string().orEmpty() }
     }
 
-    private suspend fun post(path: String, body: FormBody): String = postFull(path, body).body
+    private suspend fun post(path: String, body: FormBody): String =
+        postForm(baseUrl + path, body, baseUrl + KBCX_INDEX_PATH).body
 
-    private suspend fun postFull(path: String, body: FormBody): HttpResponse = withContext(Dispatchers.IO) {
-        http.newCall(
-            Request.Builder()
-                .url(baseUrl + path)
+    private suspend fun postForm(url: String, body: FormBody, referer: String? = null): HttpResponse =
+        withContext(Dispatchers.IO) {
+            val builder = Request.Builder()
+                .url(url)
                 .header("User-Agent", USER_AGENT)
-                .header("Referer", baseUrl + LOGIN_PATH)
-                .header(
-                    "Accept",
-                    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+                .header("Accept", ACCEPT)
+                .header("Accept-Language", "zh-CN,zh;q=0.9")
+            if (!referer.isNullOrBlank()) builder.header("Referer", referer)
+            if (url.startsWith(SID_BASE_URL)) builder.header("Origin", SID_BASE_URL)
+            http.newCall(builder.post(body).build()).execute().use { response ->
+                HttpResponse(
+                    finalUrl = response.request.url.toString(),
+                    body = response.body?.string().orEmpty(),
                 )
-                .post(body)
-                .build(),
-        ).execute().use { response ->
-            HttpResponse(
-                finalUrl = response.request.url.toString(),
-                body = response.body?.string().orEmpty(),
-            )
+            }
         }
-    }
-
-    private val baseHost: String? = runCatching { baseUrl.toHttpUrlOrNull()?.host }.getOrNull()
 
     companion object {
         const val DEFAULT_BASE_URL = "https://jwglxt.buct.edu.cn"
+        const val SID_BASE_URL = "https://sidportal.buct.edu.cn"
+        const val SID_LOGIN_POST_PATH = "/login"
+        const val SID_LOGIN_URL =
+            "$SID_BASE_URL/login?service=https%3A%2F%2Fjwglxt.buct.edu.cn%2Fsso%2Fjziotlogin"
         const val GNMKDM = "N2151"
         const val KBCX_INDEX_PATH = "/jwglxt/kbcx/xskbcx_cxXskbcxIndex.html?gnmkdm=$GNMKDM&layout=default"
         const val KBCX_QUERY_PATH = "/jwglxt/kbcx/xskbcx_cxXsKb.html?gnmkdm=$GNMKDM"
-        const val LOGIN_PATH = "/jwglxt/xtgl/login_slogin.html"
-        const val LOGIN_KEY_PATH = "/jwglxt/xtgl/login_getPublicKey.html"
+
+        private const val SID_HOST_SUFFIX = "sidportal.buct.edu.cn"
+        private const val ZF_HOST_SUFFIX = "jwglxt.buct.edu.cn"
+        private const val ACCEPT =
+            "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"
 
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36"
@@ -223,16 +249,4 @@ internal class MemoryCookieJar : CookieJar {
     }
 
     override fun loadForRequest(url: HttpUrl): List<Cookie> = cookies.filter { it.matches(url) }
-}
-
-internal object RsaUtil {
-    fun encrypt(plain: String, modulusB64: String, exponentB64: String): String? = runCatching {
-        val modulus = BigInteger(1, Base64.getDecoder().decode(modulusB64))
-        val exponent = BigInteger(1, Base64.getDecoder().decode(exponentB64))
-        val key = KeyFactory.getInstance("RSA")
-            .generatePublic(RSAPublicKeySpec(modulus, exponent))
-        val cipher = Cipher.getInstance("RSA/ECB/PKCS1Padding")
-        cipher.init(Cipher.ENCRYPT_MODE, key)
-        Base64.getEncoder().encodeToString(cipher.doFinal(plain.toByteArray(Charsets.UTF_8)))
-    }.getOrNull()
 }

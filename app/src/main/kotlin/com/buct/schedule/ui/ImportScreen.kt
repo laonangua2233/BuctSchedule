@@ -127,71 +127,39 @@ fun ImportScreen(
 
 // ---------------- 网页授权导入 ----------------
 
-private const val CAS_BASE_URL = "https://experimental-auth-endpoint.buct.edu.cn/"
-private const val CAS_SERVICE = "https%3A%2F%2Fjwglxt.buct.edu.cn%2Fsso%2Fjziotlogin"
 private const val COURSE_PAGE_URL = ZfApiClient.DEFAULT_BASE_URL + ZfApiClient.KBCX_INDEX_PATH
+private const val SID_HOST = "sidportal.buct.edu.cn"
+private const val ZF_HOST = "jwglxt.buct.edu.cn"
+private const val SCHEDULE_PAGE_MARKER = "/jwglxt/kbcx/xskbcx_cxXskbcxIndex.html"
+private const val SID_LOGIN_URL = ZfApiClient.SID_LOGIN_URL
 
-/** WakeUp 同款统一身份认证链接；timestamp 每次动态生成，避免过期。 */
-private fun casLoginUrl(): String =
-    "$CAS_BASE_URL?timestamp=${System.currentTimeMillis()}&service=$CAS_SERVICE"
-
-/** CAS 页面兜底：强制显示 iframe；若 iframe 已渲染但不显示，把登录表单搬到主页面。 */
-private val FORCE_FRAME_JS = """
+/** 新版统一身份认证页的错误回显：失败后服务端会在登录页渲染 #login-error-msg。 */
+private val READ_SID_ERROR_JS = """
 (function(){
-  var hoisted = false;
-  function fix(){
+  function readError(){
     try {
-      var f = document.getElementById('iframeObj');
-      if (!f) return;
-      var src = f.getAttribute('src') || '';
-      if (src.indexOf('login') === -1 && /Android|webOS|iPhone|iPad|Mobile/i.test(navigator.userAgent)) {
-        f.setAttribute('src', 'normal/login-mobile.html?v=20250229');
-        src = f.getAttribute('src') || '';
-      }
-      if (src.indexOf('login') > -1) {
-        f.style.height = (window.innerHeight || 600) + 'px';
-        f.style.width = '100%';
-      }
-      f.style.display = 'block';
-
-      if (!hoisted) {
-        try {
-          var d = f.contentDocument;
-          var app = d ? d.getElementById('app') : null;
-          if (app && app.style.display !== 'none' && d.body.childNodes.length > 0) {
-            var heads = d.querySelectorAll('link[rel="stylesheet"], style');
-            for (var i = 0; i < heads.length; i++) {
-              document.head.appendChild(heads[i].cloneNode(true));
-            }
-            while (d.body.firstChild) {
-              document.body.appendChild(d.body.firstChild);
-            }
-            if (f.parentNode) { f.parentNode.removeChild(f); }
-            hoisted = true;
-            console.log('BUCT_HOIST_DONE');
-          }
-        } catch (e) { console.log('BUCT_HOIST_ERR:' + e.message); }
-      }
-      ensureVisible();
+      var msgEl = document.getElementById('login-error-msg');
+      var toastEl = document.querySelector('.error-toast');
+      var codeEl = document.getElementById('login-error-code');
+      var msg = ((msgEl && msgEl.innerText) || '').trim();
+      var toast = ((toastEl && toastEl.innerText) || '').trim();
+      var code = ((codeEl && codeEl.innerText) || '').trim();
+      if (msg || toast) { return msg || toast; }
+      if (code) { return '错误码 ' + code; }
     } catch (e) {}
+    return '';
   }
-  function ensureVisible(){
-    try {
-      var app = document.getElementById('app');
-      if (app) {
-        app.style.display = 'block';
-        app.style.height = (window.innerHeight || 600) + 'px';
-        app.style.minHeight = '100vh';
-        app.style.overflow = 'auto';
-      }
-      document.documentElement.style.height = '100%';
-      document.body.style.height = '100%';
-      document.body.style.background = '#ffffff';
-      document.body.style.color = '#000000';
-    } catch (e) {}
+  function report(){
+    var err = readError();
+    if (err) { window.BuctImportBridge.onCasResponse(JSON.stringify({error: err})); return true; }
+    return false;
   }
-  fix();
-  setInterval(fix, 2000);
+  if (report()) { return; }
+  var tries = 0;
+  var timer = setInterval(function(){
+    tries++;
+    if (report() || tries >= 6) { clearInterval(timer); }
+  }, 700);
 })();
 """.trimIndent()
 
@@ -245,28 +213,31 @@ private val CAPTURE_JS = """
 private fun WebViewImportPane(vm: MainViewModel) {
     val context = LocalContext.current
     var loadError by remember { mutableStateOf<String?>(null) }
-    var currentUrl by remember { mutableStateOf(COURSE_PAGE_URL) }
+    var currentUrl by remember { mutableStateOf(SID_LOGIN_URL) }
     var casUsername by remember { mutableStateOf("") }
     var casPassword by remember { mutableStateOf("") }
     var casStatus by remember { mutableStateOf("") }
+    var casLoginPending by remember { mutableStateOf(false) }
     val webViewHolder = remember { arrayOfNulls<WebView>(1) }
 
     fun load(url: String) {
         currentUrl = url
         loadError = null
         casStatus = ""
+        casLoginPending = false
         webViewHolder[0]?.loadUrl(url)
     }
 
     fun handleCasResponse(json: String) {
+        casLoginPending = false
         val obj = runCatching { org.json.JSONObject(json) }.getOrNull()
         val error = obj?.optString("error").orEmpty()
         val code = obj?.optInt("code", -1) ?: -1
         val msg = obj?.optString("msg").orEmpty()
         casStatus = when {
-            error.isNotBlank() -> "CAS 登录失败：$error"
-            msg.isNotBlank() -> "CAS 返回：$msg（code=$code）"
-            else -> "CAS 返回：$json".take(160)
+            error.isNotBlank() -> "统一身份认证登录失败：$error"
+            msg.isNotBlank() -> "统一身份认证返回：$msg（code=$code）"
+            else -> "统一身份认证返回：$json".take(160)
         }
     }
 
@@ -276,41 +247,23 @@ private fun WebViewImportPane(vm: MainViewModel) {
             casStatus = "请输入学号和密码"
             return
         }
-        val user = casUsername.trim().replace("\\", "\\\\").replace("'", "\\'")
-        val pass = casPassword.replace("\\", "\\\\").replace("'", "\\'")
+        if (casLoginPending) return
+        casLoginPending = true
         casStatus = "正在提交登录…"
-        web.evaluateJavascript(
-            "(function(){" +
-                "var u='" + user + "';var p='" + pass + "';" +
-                "if(typeof sm2==='undefined'||typeof publicKey==='undefined'||!publicKey||!window.flowKey){" +
-                "window.BuctImportBridge.onCasResponse(JSON.stringify({error:'CAS 页面脚本还没就绪，请等 2 秒后重试'}));return;}" +
-                "try{var cipher=sm2.encrypt(p,publicKey);" +
-                "fetch('/cas/username-password/login',{method:'POST',credentials:'include'," +
-                "headers:{'Content-Type':'application/json'}," +
-                "body:JSON.stringify({flowKey:window.flowKey,username:u,password:cipher})" +
-                "}).then(function(r){return r.text();}).then(function(t){" +
-                "try{var j=JSON.parse(t);" +
-                "if(j.code===666666&&j.data&&j.data.service){window.location.href=j.data.service;}" +
-                "else{window.BuctImportBridge.onCasResponse(t);}" +
-                "}catch(e){window.BuctImportBridge.onCasResponse(t);}" +
-                "}).catch(function(e){window.BuctImportBridge.onCasResponse(JSON.stringify({error:'NET:'+e.message}));});" +
-                "}catch(e){window.BuctImportBridge.onCasResponse(JSON.stringify({error:'ERR:'+e.message}));}" +
-                "})()",
-            null,
-        )
+        web.evaluateJavascript(quickLoginJs(casUsername.trim(), casPassword), null)
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Text(
-            text = "默认打开课表页直链；如需统一身份认证登录，点「统一身份认证」。已允许网页明文跳转，" +
-                "登录后打开「学期理论课表」页面，应用每 2 秒自动抓取一次课表。",
+            text = "使用学校新版统一身份认证（sidportal.buct.edu.cn）登录：输入学号和统一身份认证密码，" +
+                "登录成功后会自动进入课表页并每 2 秒尝试抓取。若需要短信或二次验证，请在下方网页中完成。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
         )
         Row(modifier = Modifier.padding(horizontal = 8.dp)) {
+            OutlinedButton(onClick = { load(SID_LOGIN_URL) }) { Text("统一身份认证登录") }
             OutlinedButton(onClick = { load(COURSE_PAGE_URL) }) { Text("课表页直链") }
-            OutlinedButton(onClick = { load(casLoginUrl()) }) { Text("统一身份认证") }
             TextButton(onClick = { webViewHolder[0]?.reload() }) { Text("刷新") }
             TextButton(
                 onClick = {
@@ -328,10 +281,11 @@ private fun WebViewImportPane(vm: MainViewModel) {
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
         }
-        if (currentUrl.startsWith(CAS_BASE_URL)) {
+        val currentHost = runCatching { Uri.parse(currentUrl).host }.getOrNull().orEmpty()
+        if (currentHost.endsWith(SID_HOST)) {
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                 Text(
-                    text = "CAS 快速登录（App 输入框，不依赖网页显示）",
+                    text = "统一身份认证快速登录（App 输入框）",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
                 )
@@ -364,7 +318,10 @@ private fun WebViewImportPane(vm: MainViewModel) {
                     Text(
                         text = casStatus,
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (casStatus.startsWith("CAS 登录失败") || casStatus.startsWith("CAS 返回")) {
+                        color = if (
+                            casStatus.startsWith("统一身份认证登录失败") ||
+                            casStatus.startsWith("统一身份认证返回")
+                        ) {
                             MaterialTheme.colorScheme.error
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
@@ -394,11 +351,69 @@ private fun WebViewImportPane(vm: MainViewModel) {
                         "BuctImportBridge",
                     )
                     webViewClient = object : WebViewClient() {
+                        override fun onPageStarted(
+                            view: WebView?,
+                            url: String?,
+                            favicon: android.graphics.Bitmap?,
+                        ) {
+                            super.onPageStarted(view, url, favicon)
+                            if (!url.isNullOrBlank()) {
+                                currentUrl = url
+                                loadError = null
+                            }
+                        }
+
+                        override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                            super.doUpdateVisitedHistory(view, url, isReload)
+                            if (!url.isNullOrBlank()) currentUrl = url
+                        }
+
                         override fun onPageFinished(view: WebView?, url: String?) {
                             super.onPageFinished(view, url)
                             loadError = null
-                            view?.evaluateJavascript(FORCE_FRAME_JS, null)
-                            view?.evaluateJavascript(CAPTURE_JS, null)
+                            val target = url ?: return
+                            currentUrl = target
+                            val host = runCatching { Uri.parse(target).host }.getOrNull().orEmpty()
+                            when {
+                                host.endsWith(SID_HOST) -> {
+                                    if (casLoginPending) {
+                                        if (target.contains("/login")) {
+                                            // 登录失败时服务端会返回带错误提示的登录页
+                                            view?.evaluateJavascript(READ_SID_ERROR_JS, null)
+                                        } else {
+                                            casLoginPending = false
+                                            casStatus = "请在下方网页中完成后续验证（如短信/二次验证）"
+                                        }
+                                    }
+                                }
+
+                                host.endsWith(ZF_HOST) -> {
+                                    val wasPending = casLoginPending
+                                    casLoginPending = false
+                                    when {
+                                        target.contains("/jwglxt/xtgl/login_slogin.html") -> {
+                                            if (wasPending) {
+                                                casStatus = "统一身份认证已通过，但教务系统尚未登录，请点「课表页直链」重试"
+                                            }
+                                        }
+
+                                        target.contains("/sso/jziotlogin") -> Unit
+
+                                        target.contains(SCHEDULE_PAGE_MARKER) -> {
+                                            if (wasPending) casStatus = "登录成功，正在抓取课表…"
+                                            view?.evaluateJavascript(CAPTURE_JS, null)
+                                        }
+
+                                        else -> {
+                                            // 已登录进入教务首页：自动打开课表页，CAPTURE_JS 在那里抓取
+                                            if (wasPending) casStatus = "登录成功，正在进入课表页…"
+                                            load(COURSE_PAGE_URL)
+                                        }
+                                    }
+                                }
+
+                                else -> view?.evaluateJavascript(CAPTURE_JS, null)
+                            }
                         }
 
                         override fun onReceivedError(
@@ -419,7 +434,12 @@ private fun WebViewImportPane(vm: MainViewModel) {
                         ) {
                             super.onReceivedHttpError(view, request, errorResponse)
                             if (request?.isForMainFrame == true && errorResponse != null) {
-                                loadError = "网页返回 HTTP ${errorResponse.statusCode} ${errorResponse.reasonPhrase}"
+                                val host = request.url?.host.orEmpty()
+                                val sidAuthError = host.endsWith(SID_HOST) && errorResponse.statusCode in 400..499
+                                // 新统一认证登录失败时返回 401 + 已渲染错误提示的登录页，不当作网页加载失败
+                                if (!sidAuthError) {
+                                    loadError = "网页返回 HTTP ${errorResponse.statusCode} ${errorResponse.reasonPhrase}"
+                                }
                             }
                         }
                     }
@@ -430,6 +450,63 @@ private fun WebViewImportPane(vm: MainViewModel) {
             update = {},
         )
     }
+}
+
+/**
+ * 在已加载的新版统一身份认证页里复刻 #normalLoginForm 的真实提交：
+ * 页面 JS 原本会追加 croypto / password / captcha_payload 三个隐藏字段，
+ * 这里用页面自带的 CryptoJS 做 AES-128-ECB-PKCS7 加密后直接 form.submit()。
+ * 统一身份认证登录流程的 execution 已在隐藏字段里，提交到 /login 即可。
+ */
+private fun quickLoginJs(username: String, password: String): String {
+    val userLiteral = org.json.JSONObject.quote(username)
+    val passLiteral = org.json.JSONObject.quote(password)
+    return """
+    (function(){
+      try {
+        var form = document.getElementById('normalLoginForm');
+        var keyEl = document.getElementById('login-croypto');
+        if (!form || !keyEl) {
+          window.BuctImportBridge.onCasResponse(JSON.stringify({error:'登录页尚未就绪，请稍候重试'}));
+          return;
+        }
+        var captchaEl = document.getElementById('captcha-url');
+        var captchaUrl = ((captchaEl && captchaEl.innerText) || '').trim();
+        if (captchaUrl.length > 0) {
+          window.BuctImportBridge.onCasResponse(JSON.stringify({error:'当前需要图形验证码，请直接在下方网页中完成登录'}));
+          return;
+        }
+        if (typeof CryptoJS === 'undefined') {
+          window.BuctImportBridge.onCasResponse(JSON.stringify({error:'登录页加密脚本尚未就绪，请稍候重试'}));
+          return;
+        }
+        var key = keyEl.innerText.trim();
+        function enc(s) {
+          var k = CryptoJS.enc.Base64.parse(key);
+          return CryptoJS.AES.encrypt(s, k, {mode: CryptoJS.mode.ECB, padding: CryptoJS.pad.Pkcs7}).toString();
+        }
+        function setField(name, value) {
+          var el = form.querySelector('input[name="' + name + '"]');
+          if (!el) {
+            el = document.createElement('input');
+            el.type = 'hidden';
+            el.name = name;
+            form.appendChild(el);
+          }
+          el.value = value;
+        }
+        setField('username', $userLiteral);
+        setField('croypto', key);
+        setField('password', enc($passLiteral));
+        setField('captcha_payload', enc('{}'));
+        var action = form.getAttribute('action') || '';
+        if (action.indexOf('login') === -1) { form.setAttribute('action', 'login'); }
+        form.submit();
+      } catch (e) {
+        window.BuctImportBridge.onCasResponse(JSON.stringify({error: 'ERR:' + e.message}));
+      }
+    })();
+    """.trimIndent()
 }
 
 private class ImportJsBridge(
@@ -492,7 +569,7 @@ private fun DirectImportPane(vm: MainViewModel, busy: Boolean) {
         OutlinedTextField(
             value = password,
             onValueChange = { password = it },
-            label = { Text("教务系统密码") },
+            label = { Text("统一身份认证密码") },
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
             singleLine = true,
@@ -538,7 +615,8 @@ private fun DirectImportPane(vm: MainViewModel, busy: Boolean) {
             }
         }
         Text(
-            text = "密码只在内存中用于本次登录，绝不落盘。若提示跳转到统一身份认证或需要验证码，请改用「网页授权导入」。",
+            text = "密码只在内存中用于本次登录，绝不落盘；直连走新版统一身份认证（AES 加密提交）。" +
+                "若账号需要图形验证码、短信或二次验证，请改用「网页授权导入」。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 12.dp),
